@@ -116,6 +116,11 @@
     .video-wrapper { width: min(90vw, 960px); aspect-ratio: 16/9; border-radius: var(--radius); overflow: hidden; box-shadow: 0 8px 40px rgba(0,0,0,0.5); }
     .video-wrapper iframe { width: 100%; height: 100%; border: none; }
     .video-caption { color: #94a3b8; font-size: 16px; margin-top: 16px; text-align: center; }
+    .video-mute-hint {
+      color: rgba(255,255,255,0.55); font-size: 14px; margin-top: 10px;
+      text-align: center; animation: fadeInOut 3s ease-in-out infinite;
+    }
+    @keyframes fadeInOut { 0%,100% { opacity: 0.4; } 50% { opacity: 1; } }
 
     /* ---- 3D COMPARISON ---- */
     .dual-3d {
@@ -216,16 +221,17 @@
     </div>
   </div>
 
-  <!-- SLIDE 3: Video -->
-  <div class="slide slide--video" data-auto="0">
+  <!-- SLIDE 3: Video (autoplay + auto-advance on end) -->
+  <div class="slide slide--video" data-auto="0" data-video-fallback="120">
     <h2 style="color:white;margin-bottom:24px;">El proyecto en acci&oacute;n</h2>
     <div class="video-wrapper">
       <iframe id="ytPlayer"
-        src="https://www.youtube.com/embed/LptEFwooO5M?rel=0&modestbranding=1&enablejsapi=1"
+        src="https://www.youtube.com/embed/LptEFwooO5M?rel=0&modestbranding=1&enablejsapi=1&autoplay=1&mute=1"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
         allowfullscreen></iframe>
     </div>
-    <p class="video-caption">Video demostrativo del banco de pruebas funcionando &mdash; avanzar manualmente</p>
+    <p class="video-caption" id="videoCaption">Video demostrativo del banco de pruebas funcionando</p>
+    <p class="video-mute-hint" id="muteHint" style="display:none;">&#x1F50A; Tocá el video para activar el sonido</p>
   </div>
 
   <!-- SLIDE 4: Dual 3D Comparison -->
@@ -453,8 +459,110 @@ const DATA_BAD  = {"Setpoint": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
   bar.style.width = (1 / total * 100) + '%';
   resetTimer();
 
+  // ---- YOUTUBE VIDEO AUTOPLAY + AUTO-ADVANCE ----
+  var VIDEO_SLIDE = 2; // 0-based index of the video slide
+  var ytPlayer = null;
+  var ytReady = false;
+  var videoFallbackTimer = null;
+  var videoEnded = false;
+
+  // Load YouTube IFrame API
+  var ytScript = document.createElement('script');
+  ytScript.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(ytScript);
+
+  var apiLoadTimeout = setTimeout(function() {
+    window._ytApiFailed = true;
+  }, 8000);
+
+  window._ytOnReady = function(event) {
+    clearTimeout(apiLoadTimeout);
+    ytReady = true;
+    ytPlayer = event.target;
+    if (current === VIDEO_SLIDE) startVideoPlayback();
+  };
+
+  window._ytOnStateChange = function(event) {
+    if (event.data === YT.PlayerState.ENDED && !videoEnded) {
+      videoEnded = true;
+      clearTimeout(videoFallbackTimer);
+      next();
+    }
+  };
+
+  function startVideoPlayback() {
+    videoEnded = false;
+    var fallbackSec = parseInt(slides[VIDEO_SLIDE].dataset.videoFallback) || 120;
+    var muteHint = document.getElementById('muteHint');
+
+    if (ytReady && ytPlayer) {
+      try {
+        ytPlayer.seekTo(0, true);
+        ytPlayer.playVideo();
+        if (muteHint) muteHint.style.display = 'block';
+        // Tighter fallback from actual duration
+        setTimeout(function() {
+          try {
+            var dur = ytPlayer.getDuration();
+            if (dur > 0) {
+              clearTimeout(videoFallbackTimer);
+              videoFallbackTimer = setTimeout(function() {
+                if (!videoEnded && current === VIDEO_SLIDE) { videoEnded = true; next(); }
+              }, (dur + 3) * 1000);
+            }
+          } catch(e) {}
+        }, 2000);
+      } catch(e) {
+        startFallbackTimer(fallbackSec);
+        if (muteHint) muteHint.style.display = 'block';
+      }
+      // Safety fallback always
+      videoFallbackTimer = setTimeout(function() {
+        if (!videoEnded && current === VIDEO_SLIDE) { videoEnded = true; next(); }
+      }, (fallbackSec + 5) * 1000);
+    } else {
+      startFallbackTimer(fallbackSec);
+      if (muteHint) muteHint.style.display = 'block';
+    }
+  }
+
+  function startFallbackTimer(sec) {
+    clearTimeout(videoFallbackTimer);
+    videoFallbackTimer = setTimeout(function() {
+      if (!videoEnded && current === VIDEO_SLIDE) { videoEnded = true; next(); }
+    }, sec * 1000);
+    var caption = document.getElementById('videoCaption');
+    if (caption && !ytReady) caption.textContent = 'Avance automático en ~' + sec + 's (API de video no disponible)';
+  }
+
+  function stopVideoPlayback() {
+    clearTimeout(videoFallbackTimer);
+    videoEnded = false;
+    var muteHint = document.getElementById('muteHint');
+    if (muteHint) muteHint.style.display = 'none';
+    if (ytReady && ytPlayer) { try { ytPlayer.pauseVideo(); } catch(e) {} }
+  }
+
+  // Hook slide changes for video control
+  var origOnSlideChangeForVideo = window.onSlideChange;
+  window.onSlideChange = function(idx) {
+    if (origOnSlideChangeForVideo) origOnSlideChangeForVideo(idx);
+    if (idx === VIDEO_SLIDE) startVideoPlayback();
+    else stopVideoPlayback();
+  };
+
   window.getCurrentSlide = function() { return current; };
 })();
+
+// YouTube IFrame API global callback
+function onYouTubeIframeAPIReady() {
+  new YT.Player('ytPlayer', {
+    events: {
+      'onReady': function(e) { if (window._ytOnReady) window._ytOnReady(e); },
+      'onStateChange': function(e) { if (window._ytOnStateChange) window._ytOnStateChange(e); }
+    }
+  });
+}
 
 // ============================================================
 // TIME AXIS HELPERS
